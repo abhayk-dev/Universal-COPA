@@ -1,0 +1,84 @@
+name: Markdown checks
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  markdown:
+    name: Check Markdown files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check Markdown formatting and local links
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          files = sorted(Path(".").rglob("*.md"))
+          errors = []
+          link_pattern = re.compile(r"(?<!!)\[[^\]]*\]\(([^)]+)\)")
+
+          for path in files:
+              text = path.read_text(encoding="utf-8")
+              in_fence = False
+              fence_char = None
+
+              for line_number, line in enumerate(text.splitlines(), start=1):
+                  fence = re.match(r"^\s*(`{3,}|~{3,})", line)
+                  if fence:
+                      marker = fence.group(1)[0]
+                      if not in_fence:
+                          in_fence = True
+                          fence_char = marker
+                      elif marker == fence_char:
+                          in_fence = False
+                          fence_char = None
+                      continue
+
+                  if not in_fence and line.rstrip() != line:
+                      errors.append(f"{path}:{line_number}: trailing whitespace")
+
+                  if in_fence:
+                      continue
+
+                  for match in link_pattern.finditer(line):
+                      destination = match.group(1).strip()
+                      if destination.startswith("<") and ">" in destination:
+                          destination = destination[1:destination.index(">")]
+                      else:
+                          destination = destination.split()[0].strip("\"'")
+
+                      if not destination or destination.startswith(("#", "/", "//")):
+                          continue
+                      if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", destination):
+                          continue
+
+                      target = (path.parent / destination.split("#", 1)[0].split("?", 1)[0]).resolve()
+                      if not target.exists():
+                          errors.append(
+                              f"{path}:{line_number}: broken local link: {destination}"
+                          )
+
+              if in_fence:
+                  errors.append(f"{path}: unclosed fenced code block")
+
+          if errors:
+              print("Markdown checks failed:")
+              print("\n".join(f"- {error}" for error in errors))
+              sys.exit(1)
+
+          print(f"Markdown checks passed for {len(files)} files.")
+          PY
